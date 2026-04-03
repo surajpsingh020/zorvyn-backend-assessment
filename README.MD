@@ -1,17 +1,18 @@
-# Finance Data Processing Backend
+# Zorvyn Backend — Finance Data Processing API
 
-A RESTful API for managing financial records with role-based access control, built with Node.js, Express, TypeScript, and SQLite.
+A RESTful backend API for managing financial records with JWT authentication and role-based access control, built with Node.js, Express, and TypeScript.
 
 ---
 
 ## Tech Stack
 
-| Layer | Choice | Reason |
+| Technology | Version | Purpose |
 |---|---|---|
-| Runtime | Node.js + TypeScript (strict) | Type safety across all layers; catches shape mismatches at compile time |
-| Framework | Express | Minimal, well-understood; fits the scope without over-engineering |
-| Database | `better-sqlite3` | Synchronous SQLite — zero connection overhead, WAL mode for concurrency, perfect for a self-contained backend |
-| Auth | `jsonwebtoken` + `bcrypt` | Industry-standard JWT for stateless auth; bcrypt with 12 salt rounds for credential security |
+| Node.js + TypeScript | strict mode | Runtime + type safety across all layers |
+| Express | ^4.18 | HTTP framework |
+| better-sqlite3 | ^9.4 | Embedded SQLite database (synchronous) |
+| jsonwebtoken | ^9.0 | Stateless JWT authentication |
+| bcrypt | ^5.1 | Password hashing |
 
 ---
 
@@ -19,89 +20,91 @@ A RESTful API for managing financial records with role-based access control, bui
 
 ```
 src/
-├── config/
-│   └── database.ts          # SQLite singleton, schema init, pragmas
 ├── controllers/
-│   ├── auth.controller.ts
-│   ├── record.controller.ts
-│   └── dashboard.controller.ts
+│   ├── auth.controller.ts        # Register & login handlers
+│   ├── record.controller.ts      # CRUD handlers for financial records
+│   └── dashboard.controller.ts   # Aggregation summary handler
 ├── middleware/
-│   ├── auth.ts              # JWT verification → req.user
-│   ├── rbac.ts              # requireRoles() factory
-│   └── errorHandler.ts      # Global error handler
+│   ├── auth.ts                   # JWT verification → attaches req.user
+│   ├── errorHandler.ts           # Global error handler (ApiError + fallback 500)
+│   └── rbac.ts                   # requireRoles() factory middleware
 ├── routes/
-│   └── api.ts               # All route declarations
+│   └── api.ts                    # All route declarations with middleware chains
 ├── services/
-│   ├── auth.service.ts
-│   ├── record.service.ts
-│   └── dashboard.service.ts
+│   ├── auth.service.ts           # registerUser, loginUser (bcrypt + JWT)
+│   ├── record.service.ts         # createRecord, getRecords, updateRecord, deleteRecord
+│   └── dashboard.service.ts      # getSummary with role-scoped aggregation
 ├── types/
-│   └── index.ts             # Enums, DB row interfaces, DTOs, Request augmentation
+│   └── index.ts                  # Enums, DB row interfaces, DTOs, AuthenticatedRequest
 ├── utils/
-│   └── ApiError.ts          # Operational error class with static factories
-└── server.ts                # Express entry point
+│   └── ApiError.ts               # Operational error class with static factories
+└── server.ts                     # Express app entry point
+data/
+└── finance.db                    # SQLite database (auto-created on first run)
+.env                              # Environment variables
 ```
 
 ---
 
-## Setup & Installation
+## Setup
 
 ### Prerequisites
 - Node.js >= 18
 - npm >= 9
 
-### Steps
+### Installation
 
 ```bash
-# 1. Clone and install
-git clone <repo-url>
-cd finance-data-processing-backend
+git clone https://github.com/surajpsingh020/zorvyn-backend-assessment.git
+cd zorvyn-backend-assessment
 npm install
-
-# 2. Configure environment
-cp .env.example .env
-# Edit .env — set JWT_SECRET and PORT
-
-# 3. Run in development
-npm run dev
-
-# 4. Build for production
-npm run build
-npm start
 ```
 
 ### Environment Variables
 
-| Variable | Required | Default | Description |
-|---|---|---|---|
-| `PORT` | No | `3000` | HTTP listen port |
-| `JWT_SECRET` | **Yes** | — | Secret used to sign/verify JWTs |
-| `JWT_EXPIRES_IN` | No | `8h` | Token expiry duration |
+Create a `.env` file in the root:
 
-> The SQLite database file is auto-created at `data/finance.db` on first run. The directory is created if it does not exist.
+```env
+PORT=3000
+JWT_SECRET=your_secret_key_here
+JWT_EXPIRES_IN=24h
+BCRYPT_SALT_ROUNDS=10
+```
+
+### Run
+
+```bash
+# Development
+npm run dev
+
+# Production build
+npm run build
+npm start
+```
+
+The SQLite database file is created automatically at `data/finance.db` on first run.
 
 ---
 
 ## API Reference
 
-All responses follow a strict envelope:
+All responses use a consistent envelope:
 
-```jsonc
-// Success
+```json
 { "success": true, "data": { ... } }
-
-// Error
 { "success": false, "error": { "code": 400, "message": "..." } }
 ```
 
-### Auth
+All protected routes require: `Authorization: Bearer <token>`
+
+### Auth Routes
 
 | Method | Endpoint | Auth | Description |
 |---|---|---|---|
-| `POST` | `/api/auth/register` | None | Register a new user |
-| `POST` | `/api/auth/login` | None | Login and receive JWT |
+| POST | `/api/auth/register` | None | Register a new user |
+| POST | `/api/auth/login` | None | Login, receive JWT |
 
-**Register body:**
+**Register:**
 ```json
 {
   "username": "alice",
@@ -111,7 +114,7 @@ All responses follow a strict envelope:
 }
 ```
 
-**Login body:**
+**Login:**
 ```json
 {
   "email": "alice@example.com",
@@ -119,11 +122,14 @@ All responses follow a strict envelope:
 }
 ```
 
-**Auth response `data`:**
+**Response:**
 ```json
 {
-  "user": { "id": 1, "username": "alice", "email": "...", "role": "analyst", ... },
-  "token": "<jwt>"
+  "success": true,
+  "data": {
+    "token": "<jwt>",
+    "user": { "id": 1, "username": "alice", "role": "analyst" }
+  }
 }
 ```
 
@@ -131,14 +137,12 @@ All responses follow a strict envelope:
 
 ### Financial Records
 
-Pass `Authorization: Bearer <token>` on all record endpoints.
-
-| Method | Endpoint | Roles Allowed | Description |
+| Method | Endpoint | Allowed Roles | Description |
 |---|---|---|---|
-| `POST` | `/api/records` | `admin` | Create a new record |
-| `GET` | `/api/records` | `admin`, `analyst` | List records with filters & pagination |
-| `PUT` | `/api/records/:id` | `admin`, `analyst`, `viewer` | Update a record |
-| `DELETE` | `/api/records/:id` | `admin`, `analyst`, `viewer` | Delete a record |
+| POST | `/api/records` | `admin` | Create a record |
+| GET | `/api/records` | `admin`, `analyst`, `viewer` | List records (filtered + paginated) |
+| PUT | `/api/records/:id` | `admin`, `analyst`, `viewer` | Update a record |
+| DELETE | `/api/records/:id` | `admin`, `analyst`, `viewer` | Delete a record |
 
 **Create / Update body:**
 ```json
@@ -155,21 +159,24 @@ Pass `Authorization: Bearer <token>` on all record endpoints.
 
 | Param | Type | Description |
 |---|---|---|
-| `type` | `income` \| `expense` | Filter by type |
-| `category` | `string` | Filter by category (exact match) |
-| `startDate` | `YYYY-MM-DD` | Filter records on or after this date |
-| `endDate` | `YYYY-MM-DD` | Filter records on or before this date |
-| `page` | `number` | Page number (default: 1) |
-| `limit` | `number` | Records per page (default: 20, max: 100) |
+| `type` | `income` \| `expense` | Filter by transaction type |
+| `category` | string | Filter by category (exact match) |
+| `startDate` | `YYYY-MM-DD` | Records on or after date |
+| `endDate` | `YYYY-MM-DD` | Records on or before date |
+| `page` | number | Page number (default: 1) |
+| `limit` | number | Per page (default: 20, max: 100) |
 
-**GET response `data`:**
+**GET response:**
 ```json
 {
-  "items": [ ... ],
-  "total": 42,
-  "page": 1,
-  "limit": 20,
-  "totalPages": 3
+  "success": true,
+  "data": {
+    "items": [ ... ],
+    "total": 42,
+    "page": 1,
+    "limit": 20,
+    "totalPages": 3
+  }
 }
 ```
 
@@ -177,22 +184,24 @@ Pass `Authorization: Bearer <token>` on all record endpoints.
 
 ### Dashboard
 
-| Method | Endpoint | Roles Allowed | Description |
+| Method | Endpoint | Allowed Roles | Description |
 |---|---|---|---|
-| `GET` | `/api/dashboard/summary` | `admin`, `analyst`, `viewer` | Aggregated financial summary |
+| GET | `/api/dashboard/summary` | `admin`, `analyst`, `viewer` | Financial summary |
 
-**Response `data`:**
+**Response:**
 ```json
 {
-  "totalIncome": 15000,
-  "totalExpenses": 6200,
-  "netBalance": 8800,
-  "recordCount": 24,
-  "byCategory": {
-    "Salary": 12000,
-    "Freelance": 3000,
-    "Rent": 4000,
-    "Groceries": 2200
+  "success": true,
+  "data": {
+    "totalIncome": 15000,
+    "totalExpenses": 6200,
+    "netBalance": 8800,
+    "recordCount": 24,
+    "byCategory": {
+      "Salary": 12000,
+      "Rent": 4000,
+      "Groceries": 2200
+    }
   }
 }
 ```
@@ -201,48 +210,45 @@ Pass `Authorization: Bearer <token>` on all record endpoints.
 
 ## Role-Based Access Control
 
-| Action | `admin` | `analyst` | `viewer` |
+| Action | admin | analyst | viewer |
 |---|:---:|:---:|:---:|
-| Register users | ✅ | ✅ | ✅ |
 | Create records | ✅ | ❌ | ❌ |
-| Read **all** records | ✅ | ✅ | ❌ |
-| Read **own** records | ✅ | ✅ | ✅ |
-| Update **any** record | ✅ | ✅ | ❌ |
-| Update **own** record | ✅ | ✅ | ✅ |
-| Delete **any** record | ✅ | ✅ | ❌ |
-| Delete **own** record | ✅ | ✅ | ✅ |
+| Read all records | ✅ | ✅ | ❌ |
+| Read own records | ✅ | ✅ | ✅ |
+| Update any record | ✅ | ✅ | ❌ |
+| Update own record | ✅ | ✅ | ✅ |
+| Delete any record | ✅ | ✅ | ❌ |
+| Delete own record | ✅ | ✅ | ✅ |
 | Dashboard (all data) | ✅ | ✅ | ❌ |
 | Dashboard (own data) | ✅ | ✅ | ✅ |
+
+Row-level ownership checks are enforced inside the service layer, not just at the route level.
 
 ---
 
 ## Architecture Decisions & Tradeoffs
 
-### Layered Architecture (Routes → Controllers → Services → Data)
-Each layer has one responsibility. Controllers parse HTTP concerns (query params, body, req.user) and delegate business logic to services. Services hold all validation and query logic. This makes each layer independently testable and replaceable.
+### Layered Architecture
+Routes → Controllers → Services → Data. Each layer has exactly one responsibility. Controllers handle HTTP parsing; services own all business logic and DB access. This makes each layer independently testable and replaceable.
 
-### Synchronous SQLite (`better-sqlite3`)
-Chosen deliberately over async drivers. SQLite with WAL mode handles concurrent reads well. The synchronous API eliminates async complexity throughout the service layer without sacrificing throughput at this scale. Tradeoff: not suitable if the DB needs to move to a remote server — migrating to `pg` would require making all service methods `async`.
+### better-sqlite3 (Synchronous SQLite)
+Chosen over async ORMs for simplicity and zero connection overhead. WAL mode enables concurrent reads. The synchronous API removes async complexity from every service method. Tradeoff: cannot point to a remote DB — migrating to PostgreSQL would require async rewrites throughout.
 
-### Singleton DB Connection
-The database module exports a single `Database` instance initialised at startup. This avoids repeated connection overhead and ensures schema migrations run exactly once. The `data/` directory is created programmatically so there is no manual setup step.
+### Stateless JWT Auth
+No session store required. The JWT payload carries `sub`, `role`, `email`, and `username` so middleware can authorise every request without a DB round-trip. Tradeoff: tokens cannot be revoked before expiry without a denylist.
 
-### JWT Stateless Auth
-No session store is required. The JWT payload carries `sub` (user id), `role`, `email`, and `username` — everything middleware needs without a DB round-trip per request. Tradeoff: tokens cannot be invalidated before expiry without a denylist; acceptable for this scope.
+### ApiError Class with Static Factories
+Operational errors are thrown as `ApiError` instances carrying a `statusCode`. The global error handler formats them consistently. Unexpected errors fall back to a generic 500, ensuring no internal detail is leaked to clients.
 
-### `ApiError` with Static Factories
-Operational errors are thrown as `ApiError` instances with a numeric `statusCode`. The global error handler distinguishes them from unexpected errors and formats responses consistently. Non-operational errors (programmer mistakes) fall through to a generic 500 with no internal detail leaked to the client.
-
-### Viewer Scoping at the Service Layer
-Row-level access for `viewer` role is enforced inside the service, not in middleware, so the check is colocated with the query that actually touches data. This prevents a future developer from accidentally adding a route that bypasses a middleware-level check.
+### RBAC in Two Places
+`requireRoles()` middleware blocks unauthorised roles at the route level. Service methods additionally enforce row-level ownership for `viewer` operations. This is intentional defense-in-depth — a future developer cannot accidentally add a route that skips the ownership check.
 
 ---
 
-## Known Limitations & Future Improvements
+## Known Limitations
 
-- **No input validation library** — validation is manual. In production, `zod` schemas on DTOs would be cleaner and safer.
-- **No refresh tokens** — JWT expiry is fixed. A refresh-token flow would improve UX.
-- **No rate limiting** — `express-rate-limit` should be added before any public deployment.
-- **No test suite** — unit tests for services and integration tests for routes are the natural next step.
-- **Password reset flow** — not implemented; would require email delivery infrastructure.
-- **`is_active` flag exists on users** — the column is in the schema but login does not yet check it. Implementing a "suspend user" admin endpoint is straightforward.
+- No input validation library — validation is manual per-field; Zod schemas would be cleaner
+- No rate limiting — `express-rate-limit` needed before any public deployment
+- No test suite — unit tests for services and integration tests for routes are the next step
+- `is_active` column exists on `users` but login does not yet check it — suspend-user feature is scaffolded, not wired
+- No refresh token flow — token expiry is fixed at the `JWT_EXPIRES_IN` env value
